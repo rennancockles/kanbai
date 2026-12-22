@@ -11,6 +11,17 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 <!-- version list -->
 
+## v0.27.0 (2026-12-22)
+
+### Features
+
+- Hosted login/connect/clone aceitam PAT (--token) ou variavel de ambiente (--token-env) (189)
+  ([`8f70b66`](https://github.com/rennancockles/kanbai/commit/8f70b666937182825bf5ce141dd0da202d4c40f8))
+
+- Hub start --persist mantem o hub ativo apos reboot no macOS via launchd (185)
+  ([`206e4f3`](https://github.com/rennancockles/kanbai/commit/206e4f386c66a70b896b58c03a015b973d69de2e))
+
+
 ## v0.26.1 (2026-11-28)
 
 ### Bug Fixes
