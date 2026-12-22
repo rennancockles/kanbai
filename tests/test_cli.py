@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from kanbai import __version__, scaffold
+from kanbai import __version__, daemon, scaffold
 from kanbai.cli import app
 from kanbai.daemon import DaemonInfo
 from kanbai.errors import HubAlreadyRunningError
@@ -444,6 +445,36 @@ def test_hub_serve_invokes_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert calls == {"host": "127.0.0.1", "port": 9000, "count": 1, "open_browser": False}
 
 
+def test_hub_serve_managed_records_its_pid_while_serving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hub_with_board(tmp_path, monkeypatch)
+    seen: dict[str, DaemonInfo | None] = {}
+
+    def fake_serve_hub(
+        boards: Callable[[], dict[str, str]], *, host: str, port: int, open_browser: bool
+    ) -> None:
+        seen["during"] = daemon.read_info()
+
+    monkeypatch.setattr("kanbai.web.server.serve_hub", fake_serve_hub)
+    result = runner.invoke(app, ["hub", "--port", "9000", "--no-browser", "--managed"])
+    assert result.exit_code == 0, result.output
+    during = seen["during"]
+    assert during is not None
+    assert (during.pid, during.host, during.port) == (os.getpid(), "127.0.0.1", 9000)
+    assert daemon.read_info() is None
+
+
+def test_hub_serve_unmanaged_leaves_hub_pid_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hub_with_board(tmp_path, monkeypatch)
+    monkeypatch.setattr("kanbai.web.server.serve_hub", lambda *a, **k: None)
+    result = runner.invoke(app, ["hub", "--no-browser"])
+    assert result.exit_code == 0, result.output
+    assert daemon.read_info() is None
+
+
 def test_hub_start_without_boards_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KANBAI_HOME", str(tmp_path / "home"))
     result = runner.invoke(app, ["hub", "start"])
@@ -458,15 +489,44 @@ def test_hub_start_invokes_daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     calls: dict[str, object] = {}
 
-    def fake_start(host: str, port: int) -> DaemonInfo:
-        calls.update(host=host, port=port)
+    def fake_start(host: str, port: int, *, persist: bool = False) -> DaemonInfo:
+        calls.update(host=host, port=port, persist=persist)
         return DaemonInfo(pid=123, host=host, port=port)
 
     monkeypatch.setattr("kanbai.daemon.start", fake_start)
     result = runner.invoke(app, ["hub", "start", "--port", "9000", "--no-browser"])
     assert result.exit_code == 0, result.output
-    assert calls == {"host": "127.0.0.1", "port": 9000}
+    assert calls == {"host": "127.0.0.1", "port": 9000, "persist": False}
     assert "123" in result.output
+    assert "at login" not in result.output
+
+
+def test_hub_start_persist_passes_the_flag_and_mentions_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hub_with_board(tmp_path, monkeypatch)
+    calls: dict[str, object] = {}
+
+    def fake_start(host: str, port: int, *, persist: bool = False) -> DaemonInfo:
+        calls.update(persist=persist)
+        return DaemonInfo(pid=123, host=host, port=port)
+
+    monkeypatch.setattr("kanbai.daemon.start", fake_start)
+    result = runner.invoke(app, ["hub", "start", "--persist", "--no-browser"])
+    assert result.exit_code == 0, result.output
+    assert calls == {"persist": True}
+    assert "at login" in result.output
+    assert "hub stop" in result.output
+
+
+def test_hub_start_persist_reports_unsupported_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hub_with_board(tmp_path, monkeypatch)
+    monkeypatch.setattr("kanbai.daemon._is_macos", lambda: False)
+    result = runner.invoke(app, ["hub", "start", "--persist", "--no-browser"])
+    assert result.exit_code == 1
+    assert "only supported on macOS" in result.output
 
 
 def test_hub_start_reports_already_running(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -475,7 +535,7 @@ def test_hub_start_reports_already_running(tmp_path: Path, monkeypatch: pytest.M
     scaffold.init_board(board)
     runner.invoke(app, ["hub", "add", str(board)])
 
-    def fake_start(host: str, port: int) -> None:
+    def fake_start(host: str, port: int, *, persist: bool = False) -> None:
         raise HubAlreadyRunningError(123, host, port)
 
     monkeypatch.setattr("kanbai.daemon.start", fake_start)
@@ -518,7 +578,7 @@ def test_hub_restart_reuses_running_host_and_port(
     )
     monkeypatch.setattr("kanbai.daemon.stop", lambda: calls.append("stop"))
 
-    def fake_start(host: str, port: int) -> DaemonInfo:
+    def fake_start(host: str, port: int, *, persist: bool = False) -> DaemonInfo:
         calls.append(("start", host, port))
         return DaemonInfo(pid=2, host=host, port=port)
 
@@ -535,7 +595,7 @@ def test_hub_restart_when_not_running_starts_with_defaults(
     calls: list[object] = []
     monkeypatch.setattr("kanbai.daemon.stop", lambda: calls.append("stop"))
 
-    def fake_start(host: str, port: int) -> DaemonInfo:
+    def fake_start(host: str, port: int, *, persist: bool = False) -> DaemonInfo:
         calls.append(("start", host, port))
         return DaemonInfo(pid=2, host=host, port=port)
 
@@ -543,6 +603,41 @@ def test_hub_restart_when_not_running_starts_with_defaults(
     result = runner.invoke(app, ["hub", "restart", "--port", "9000"])
     assert result.exit_code == 0, result.output
     assert calls == [("start", "127.0.0.1", 9000)]
+
+
+def test_hub_restart_keeps_a_persisted_hub_persistent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hub_with_board(tmp_path, monkeypatch)
+    calls: list[object] = []
+    monkeypatch.setattr("kanbai.daemon.is_persisted", lambda: True)
+    monkeypatch.setattr("kanbai.daemon.stop", lambda: calls.append("stop"))
+
+    def fake_start(host: str, port: int, *, persist: bool = False) -> DaemonInfo:
+        calls.append(("start", host, port, persist))
+        return DaemonInfo(pid=2, host=host, port=port)
+
+    monkeypatch.setattr("kanbai.daemon.start", fake_start)
+    result = runner.invoke(app, ["hub", "restart"])
+    assert result.exit_code == 0, result.output
+    assert calls == ["stop", ("start", "127.0.0.1", 8000, True)]
+
+
+def test_hub_restart_persist_flag_makes_a_plain_hub_persistent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hub_with_board(tmp_path, monkeypatch)
+    calls: list[object] = []
+    monkeypatch.setattr("kanbai.daemon.stop", lambda: calls.append("stop"))
+
+    def fake_start(host: str, port: int, *, persist: bool = False) -> DaemonInfo:
+        calls.append(("start", host, port, persist))
+        return DaemonInfo(pid=2, host=host, port=port)
+
+    monkeypatch.setattr("kanbai.daemon.start", fake_start)
+    result = runner.invoke(app, ["hub", "restart", "--persist"])
+    assert result.exit_code == 0, result.output
+    assert calls == [("start", "127.0.0.1", 8000, True)]
 
 
 def test_hub_restart_without_boards_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -93,6 +93,10 @@ class HubNotRunningError(KanbaiError):
         super().__init__("Hub is not running. Start it with `kanbai hub start`.")
 
 
+class HubPersistError(KanbaiError):
+    """Raised by `kanbai hub start --persist` when the hub can't be set to survive a reboot."""
+
+
 class RemoteAPIError(KanbaiError):
     """Raised by `RemoteBoard` when the hosted API is unreachable or returns an error.
 

@@ -297,6 +297,7 @@ kanbai hub start --port 8000         # start it, detached
 kanbai hub status                    # check whether it's running
 kanbai hub logs -f                   # follow its log
 kanbai hub stop                      # stop it
+kanbai hub start --persist           # macOS: also start it again at login, until `hub stop`
 ```
 
 ## hosted

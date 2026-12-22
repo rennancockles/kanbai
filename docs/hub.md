@@ -114,6 +114,36 @@ The daemon's PID and log file live under `~/.kanbai/` (`hub.pid` / `hub.log`), a
 registry. `kanbai hub start` refuses to run if a daemon is already running; `kanbai hub
 stop` sends a graceful shutdown signal and escalates if it doesn't exit in time.
 
+### Surviving a reboot
+
+A plain `hub start` is gone after a restart of the laptop. On **macOS**, add `--persist` to hand
+the hub to launchd instead, so it comes back at every login until you run `kanbai hub stop`:
+
+```bash
+kanbai hub start --persist --port 8000
+```
+
+This writes a LaunchAgent to `~/Library/LaunchAgents/com.kanbai.hub.plist` and loads it.
+`kanbai hub stop` unloads and deletes it, so the hub stays down from then on. `status`, `logs`
+and `restart` keep working as usual; `restart` keeps a persistent hub persistent (and rewrites
+the agent, which is how to refresh it after an upgrade moves the Python it points at). Add
+`--persist` to a `restart` to turn a plain daemon into a persistent one. launchd also relaunches
+the hub if it crashes.
+
+A few things to know:
+
+- The agent starts when you **log in**, not at boot before login.
+- launchd gives the hub a minimal environment: only `PATH` and `KANBAI_HOME` are carried over.
+  Shell variables such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` are **not**, so the
+  [AI command input](web-ui.md#ai-command-input) is unavailable on a persistent hub.
+- macOS may stop a launchd job from reading protected folders such as `~/Documents` (the same
+  restriction noted [above](#serve-them)); if boards there are skipped, grant Full Disk Access
+  to the Python that runs KanbAI.
+- The agent records the Python interpreter that ran `start --persist`. Run it from a `pipx`
+  or regular install, not from an ephemeral `uvx` one.
+
+`--persist` is macOS-only for now; Linux and Windows will follow.
+
 ## Where the registry lives
 
 The list of registered boards is stored in `~/.kanbai/boards.toml`. Override the location by

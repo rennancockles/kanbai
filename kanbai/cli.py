@@ -1398,6 +1398,12 @@ def hub_serve(
     host: str = typer.Option("127.0.0.1", "--host", help="Host to bind."),
     port: int = typer.Option(8000, "--port", help="Port to bind."),
     no_browser: bool = typer.Option(False, "--no-browser", help="Don't open a browser."),
+    managed: bool = typer.Option(
+        False,
+        "--managed",
+        hidden=True,
+        help="Record this process in hub.pid (set when launchd, not `hub start`, launched it).",
+    ),
 ) -> None:
     """Serve all registered boards on one port (use the subcommands to manage the registry)."""
     if ctx.invoked_subcommand is not None:
@@ -1421,9 +1427,15 @@ def hub_serve(
         f"[green]›[/green] {APP_NAME} hub at [cyan]http://{host}:{port}[/cyan] "
         f"[dim]({len(boards)} board(s), Ctrl+C to stop)[/dim]"
     )
-    # Pass the loader itself (not the already-resolved `boards`) so the hub re-reads the
-    # registry per request and picks up boards added via `kanbai hub add` while it runs.
-    serve_hub(registry.load_boards, host=host, port=port, open_browser=not no_browser)
+    if managed:
+        daemon.register_self(host, port)
+    try:
+        # Pass the loader itself (not the already-resolved `boards`) so the hub re-reads the
+        # registry per request and picks up boards added via `kanbai hub add` while it runs.
+        serve_hub(registry.load_boards, host=host, port=port, open_browser=not no_browser)
+    finally:
+        if managed:
+            daemon.unregister_self()
 
 
 @hub_app.command("add")
@@ -1491,6 +1503,11 @@ def hub_start(
     host: str = typer.Option("127.0.0.1", "--host", help="Host to bind."),
     port: int = typer.Option(8000, "--port", help="Port to bind."),
     no_browser: bool = typer.Option(False, "--no-browser", help="Don't open a browser."),
+    persist: bool = typer.Option(
+        False,
+        "--persist",
+        help="Keep the hub running across reboots (macOS: a launchd agent) until `hub stop`.",
+    ),
 ) -> None:
     """Start the hub as a detached background process."""
     if not registry.load_boards():
@@ -1501,7 +1518,7 @@ def hub_start(
         raise typer.Exit(code=1)
     _require_ui_extra()
     try:
-        info = daemon.start(host, port)
+        info = daemon.start(host, port, persist=persist)
     except KanbaiError as exc:
         err_console.print(f"[red]error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -1510,6 +1527,11 @@ def hub_start(
         f"[cyan]http://{info.host}:{info.port}[/cyan] "
         f"[dim](logs: {daemon.log_path()})[/dim]"
     )
+    if persist:
+        console.print(
+            "[dim]It will start again at login until you run `kanbai hub stop` "
+            f"(launchd agent: {daemon.launch_agent_path()}).[/dim]"
+        )
     if not no_browser:
         _open_browser_when_ready(f"http://{info.host}:{info.port}")
 
@@ -1541,6 +1563,11 @@ def hub_stop() -> None:
 def hub_restart(
     host: str | None = typer.Option(None, "--host", help="Host to bind (default: keep current)."),
     port: int | None = typer.Option(None, "--port", help="Port to bind (default: keep current)."),
+    persist: bool = typer.Option(
+        False,
+        "--persist",
+        help="Also keep the hub across reboots (default: keep it persistent if it already is).",
+    ),
 ) -> None:
     """Restart the hub daemon on the same host/port it was running on (e.g. after an upgrade)."""
     if not registry.load_boards():
@@ -1551,12 +1578,13 @@ def hub_restart(
         raise typer.Exit(code=1)
     _require_ui_extra()
     current = daemon.status()
+    was_persisted = daemon.is_persisted()
     new_host = host or (current.host if current else "127.0.0.1")
     new_port = port or (current.port if current else 8000)
     try:
-        if current is not None:
+        if current is not None or was_persisted:
             daemon.stop()
-        info = daemon.start(new_host, new_port)
+        info = daemon.start(new_host, new_port, persist=persist or was_persisted)
     except KanbaiError as exc:
         err_console.print(f"[red]error:[/red] {exc}")
         raise typer.Exit(code=1) from exc

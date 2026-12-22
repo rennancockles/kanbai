@@ -217,10 +217,11 @@ kanbai hub status              # check whether it's running
 kanbai hub logs -f             # follow its log
 kanbai hub stop                # stop it
 kanbai hub restart             # stop + start on the same host/port (e.g. after an upgrade)
+kanbai hub start --persist     # macOS: also start it again at login, until `hub stop`
 ```
 
 The daemon's PID and log file live under `~/.kanbai/` (`hub.pid` / `hub.log`), alongside
-the registry.
+the registry. See [Surviving a reboot](docs/hub.md#surviving-a-reboot) for `--persist`.
 
 ## Hosted boards
 
