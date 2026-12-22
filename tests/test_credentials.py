@@ -60,3 +60,39 @@ def test_refresh_only_replaces_an_existing_entry() -> None:
     credentials.save_token("https://a.example", "tok-old")
     credentials.refresh_token("https://a.example", "tok-new")
     assert credentials.load_token("https://a.example") == "tok-new"
+
+
+def test_resolve_returns_a_plain_token_unchanged() -> None:
+    assert credentials.resolve("kbp_abc", "https://a.example") == "kbp_abc"
+    assert credentials.resolve("x${NAME}", "https://a.example") == "x${NAME}"
+
+
+def test_resolve_reads_the_referenced_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KANBAI_TEST_PAT", " kbp_from_env \n")
+
+    assert credentials.resolve("${KANBAI_TEST_PAT}", "https://a.example") == "kbp_from_env"
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_resolve_names_an_unset_or_empty_variable(
+    monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    monkeypatch.delenv("KANBAI_TEST_PAT", raising=False)
+    if value is not None:
+        monkeypatch.setenv("KANBAI_TEST_PAT", value)
+
+    with pytest.raises(KanbaiError, match=r"KANBAI_TEST_PAT.*not set|not set.*KANBAI_TEST_PAT"):
+        credentials.resolve("${KANBAI_TEST_PAT}", "https://a.example")
+
+
+def test_env_reference_builds_the_stored_form_and_rejects_bad_names() -> None:
+    assert credentials.env_reference("KANBAI_TOKEN") == "${KANBAI_TOKEN}"
+    for bad in ("1TOKEN", "MY-TOKEN", "A B", ""):
+        with pytest.raises(KanbaiError, match="not a valid environment variable name"):
+            credentials.env_reference(bad)
+
+
+def test_a_reference_is_stored_and_loaded_as_written() -> None:
+    credentials.save_token("https://a.example", "${KANBAI_TOKEN}")
+
+    assert credentials.load_token("https://a.example") == "${KANBAI_TOKEN}"

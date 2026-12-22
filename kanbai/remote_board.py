@@ -43,8 +43,10 @@ def _send(client: httpx.Client, base_url: str, method: str, path: str, **kwargs:
         detail = _error_detail(response)
         if response.status_code == httpx.codes.UNAUTHORIZED and "Authorization" in client.headers:
             detail = (
-                f"{detail} — your hosted token is expired or invalid; "
-                "run `kanbai hosted login` to renew it."
+                f"{detail} — your hosted token is expired, revoked or invalid; create a new "
+                f"access token at {base_url.rstrip('/')}/account/tokens and save it with "
+                "`kanbai hosted login --token-env NAME` (or `--token`), or sign in again "
+                "with `kanbai hosted login --email`."
             )
         raise RemoteAPIError(detail, status_code=response.status_code)
     if response.status_code == httpx.codes.NO_CONTENT or not response.content:
@@ -104,7 +106,7 @@ class RemoteBoard:
         self._remote = config
         self._client = httpx.Client(
             base_url=config.url,
-            headers={"Authorization": f"Bearer {config.token}"},
+            headers={"Authorization": f"Bearer {config.secret}"},
             timeout=_TIMEOUT,
         )
         self.on_notify: Callable[[Notification], None] | None = None

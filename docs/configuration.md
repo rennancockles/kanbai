@@ -165,7 +165,7 @@ the project to a [hosted board](hosted.md). You normally never edit it by hand.
 | Key | Description |
 |-----|-------------|
 | `url` | Base URL of the hosted `kanbai_server`. |
-| `token` | Access token. A token saved by [`kanbai hosted login`](cli.md#hosted) for the same server takes precedence over this one. |
+| `token` | Access token, or `${NAME}` to read a [personal access token](hosted.md#sign-in-with-an-access-token) from the environment variable `NAME` (set by `--token-env`; the secret then never touches the file). A token saved by [`kanbai hosted login`](cli.md#hosted) for the same server takes precedence over this one. |
 | `board_id` | Id of the hosted board this project follows. |
 | `enabled` | `false` keeps the connection but runs the project locally only (`kanbai hosted disable`). Default `true`. |
 

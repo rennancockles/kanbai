@@ -9,7 +9,9 @@ import sys
 import time
 import webbrowser
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlparse
 
 import typer
@@ -949,13 +951,73 @@ def _pick_remote_board(
     return None if choice == 0 else str(boards[choice - 1]["id"])
 
 
+_EmailOpt = Annotated[str | None, typer.Option("--email", help="Account email.")]
+_PasswordOpt = Annotated[
+    str | None,
+    typer.Option("--password", help="Account password (prompted for if omitted)."),
+]
+_TokenOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--token",
+        help="Personal access token (create it in the hub's Access tokens page) instead of "
+        "--email/--password. Prefer --token-env: this one stays in your shell history.",
+    ),
+]
+_TokenEnvOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--token-env",
+        help="Name of an environment variable holding a personal access token (instead of "
+        "--email/--password). Saves a ${NAME} reference, never the token itself.",
+    ),
+]
+
+
+def _hosted_auth(
+    url: str,
+    email: str | None,
+    password: str | None,
+    token: str | None,
+    token_env: str | None,
+) -> tuple[str, str]:
+    """Authenticate for login/connect/clone, returning ``(stored, secret)``.
+
+    ``secret`` is the bearer token to use now; ``stored`` is what to save: the same value, or a
+    ``${NAME}`` reference when the token comes from an environment variable. A personal access
+    token is checked against the server first, so a wrong one fails before anything is saved.
+    """
+    if token_env is not None:
+        if token is not None:
+            raise KanbaiError("Pass either --token or --token-env, not both.")
+        stored = credentials.env_reference(token_env)
+        secret = credentials.resolve(stored, url)
+    elif token is not None:
+        stored = secret = token.strip()
+    else:
+        if email is None:
+            raise KanbaiError("Pass --email (with its password), --token or --token-env.")
+        bearer = login(
+            url,
+            email,
+            password if password is not None else typer.prompt("Password", hide_input=True),
+        )
+        return bearer, bearer
+    if email is not None or password is not None:
+        raise KanbaiError("Pass either --token/--token-env or --email/--password, not both.")
+    if not secret:
+        raise KanbaiError("The access token is empty.")
+    list_remote_boards(url, secret)
+    return stored, secret
+
+
 @hosted_app.command("connect")
 def hosted_connect(
     url: str = typer.Option(..., "--url", help="Base URL of the hosted kanbai_server."),
-    email: str = typer.Option(..., "--email", help="Account email."),
-    password: str | None = typer.Option(
-        None, "--password", help="Account password (prompted for if omitted)."
-    ),
+    email: _EmailOpt = None,
+    password: _PasswordOpt = None,
+    token: _TokenOpt = None,
+    token_env: _TokenEnvOpt = None,
     board: str | None = typer.Option(
         None, "--board", help="Hosted board id or name to connect to."
     ),
@@ -965,7 +1027,9 @@ def hosted_connect(
 ) -> None:
     """Connect this project to a hosted board and save the connection in `config.toml`.
 
-    Logs in and writes a `[server]` section (url, token, board id). With --board it connects
+    Signs in (--email/--password) or uses a personal access token (--token, or --token-env to
+    read it from an environment variable) and writes a `[server]` section (url, token, board
+    id; with --token-env the token is saved as a `${NAME}` reference). With --board it connects
     to an existing hosted board, with --create it makes a new one from this board; with
     neither you are asked to choose. No cards are sent or fetched — that is what
     `kanbai hosted push` / `pull` do, and they need this connection first.
@@ -985,18 +1049,19 @@ def hosted_connect(
             )
         if create and board is not None:
             raise KanbaiError("Pass either --board or --create, not both.")
-        secret = password if password is not None else typer.prompt("Password", hide_input=True)
-        token = login(url, email, secret)
+        stored, secret = _hosted_auth(url, email, password, token, token_env)
         board_id = (
             None
             if create
-            else _pick_remote_board(list_remote_boards(url, token), board, allow_create=True)
+            else _pick_remote_board(list_remote_boards(url, secret), board, allow_create=True)
         )
         if board_id is None:
-            remote_config = hosted.create_hosted_board(kanbai_dir, url, token)
+            remote_config = replace(
+                hosted.create_hosted_board(kanbai_dir, url, secret), token=stored
+            )
             action = "Created and connected to"
         else:
-            remote_config = RemoteConfig(url=url, token=token, board_id=board_id)
+            remote_config = RemoteConfig(url=url, token=stored, board_id=board_id)
             action = "Connected to"
         hosted.save_connection(kanbai_dir, remote_config)
     except (KanbaiError, RemoteAPIError) as exc:
@@ -1089,10 +1154,10 @@ def hosted_status() -> None:
 
 @hosted_app.command("login")
 def hosted_login(
-    email: str = typer.Option(..., "--email", help="Account email."),
-    password: str | None = typer.Option(
-        None, "--password", help="Account password (prompted for if omitted)."
-    ),
+    email: _EmailOpt = None,
+    password: _PasswordOpt = None,
+    token: _TokenOpt = None,
+    token_env: _TokenEnvOpt = None,
     url: str | None = typer.Option(
         None,
         "--url",
@@ -1101,13 +1166,16 @@ def hosted_login(
 ) -> None:
     """Log in once for every project on a hosted server (they share the token).
 
-    Hosted tokens expire (about a day), after which commands fail with a 401. This logs in
-    and saves the token globally in `~/.kanbai/credentials.toml`, keyed by server URL; every
-    project connected to that server uses it, taking precedence over the `token` in its
-    `[server]` section, so there is no need to log in project by project. Run it from any
-    directory with --url, or inside a connected project to use that project's server. In a
-    project on the same server its saved token is renewed too; url, board id and the
-    `hosted enable`/`disable` state are untouched.
+    A sign-in token expires after about a day, after which commands fail with a 401. Create a
+    personal access token instead (hub → Access tokens) and give it with --token, or with
+    --token-env NAME to read it from an environment variable: then `${NAME}` is saved, not the
+    token, so one `export NAME=kbp_...` serves every project. Without those, --email signs in
+    with a password. The token is saved globally in `~/.kanbai/credentials.toml`, keyed by
+    server URL; every project connected to that server uses it, taking precedence over the
+    `token` in its `[server]` section, so there is no need to log in project by project. Run
+    it from any directory with --url, or inside a connected project to use that project's
+    server. In a project on the same server its saved token is renewed too; url, board id and
+    the `hosted enable`/`disable` state are untouched.
     """
     try:
         kanbai_dir = storage.find_kanbai_dir()
@@ -1115,22 +1183,23 @@ def hosted_login(
         server_url = url or (remote_config.url if remote_config is not None else None)
         if server_url is None:
             raise KanbaiError(f"{_NOT_CONNECTED_MSG} Or pass --url to log in without a project.")
-        secret = password if password is not None else typer.prompt("Password", hide_input=True)
-        token = login(server_url, email, secret)
-        credentials.save_token(server_url, token)
+        stored, _ = _hosted_auth(server_url, email, password, token, token_env)
+        credentials.save_token(server_url, stored)
         if (
             kanbai_dir is not None
             and remote_config is not None
             and remote_config.url.rstrip("/") == server_url.rstrip("/")
         ):
-            hosted.renew_token(kanbai_dir, token)
+            hosted.renew_token(kanbai_dir, stored)
     except (KanbaiError, RemoteAPIError) as exc:
         err_console.print(f"[red]error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
-    console.print(
-        f"[green]✓[/green] Logged in to [cyan]{server_url}[/cyan]. The token is saved globally: "
-        "every project connected to this server now uses it."
+    saved = (
+        f"every project connected to this server now reads the token from ${token_env}."
+        if token_env is not None
+        else "the token is saved globally: every project connected to this server now uses it."
     )
+    console.print(f"[green]✓[/green] Logged in to [cyan]{server_url}[/cyan]; {saved}")
 
 
 @hosted_app.command("push")
@@ -1267,10 +1336,10 @@ def hosted_pull(
 @hosted_app.command("clone")
 def hosted_clone(
     url: str = typer.Option(..., "--url", help="Base URL of the hosted kanbai_server."),
-    email: str = typer.Option(..., "--email", help="Account email."),
-    password: str | None = typer.Option(
-        None, "--password", help="Account password (prompted for if omitted)."
-    ),
+    email: _EmailOpt = None,
+    password: _PasswordOpt = None,
+    token: _TokenOpt = None,
+    token_env: _TokenEnvOpt = None,
     board: str | None = typer.Option(
         None, "--board", help="Hosted board id or name (asked for if the account has several)."
     ),
@@ -1291,13 +1360,12 @@ def hosted_clone(
             raise KanbaiError(
                 "A local kanbai board already exists here; use `kanbai hosted pull` to update it."
             )
-        secret = password if password is not None else typer.prompt("Password", hide_input=True)
-        token = login(url, email, secret)
-        board_id = _pick_remote_board(list_remote_boards(url, token), board, allow_create=False)
+        stored, secret = _hosted_auth(url, email, password, token, token_env)
+        board_id = _pick_remote_board(list_remote_boards(url, secret), board, allow_create=False)
         if board_id is None:  # pragma: no cover - allow_create=False never yields None
             raise KanbaiError("No hosted board selected.")
         result = hosted.clone_board(
-            root, RemoteConfig(url=url, token=token, board_id=board_id), archived=archived
+            root, RemoteConfig(url=url, token=stored, board_id=board_id), archived=archived
         )
     except (KanbaiError, RemoteAPIError) as exc:
         err_console.print(f"[red]error:[/red] {exc}")

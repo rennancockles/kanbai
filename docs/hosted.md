@@ -23,8 +23,28 @@ mkdir myproject && cd myproject
 kanbai hosted clone --url https://kanbai.example.com --email me@example.com
 ```
 
-Tokens expire after about a day: run `kanbai hosted login` once to renew the token for every
-project on that server.
+## Sign in with an access token
+
+Signing in with a password gives a token that expires after about a day. For a laptop you would
+rather create a **personal access token** once: in the hub, profile menu → **Access tokens**,
+name it, pick a validity and copy the `kbp_...` token (it is shown only once). Then hand it to the
+client instead of `--email`:
+
+```bash
+export KANBAI_TOKEN=kbp_...             # e.g. in ~/.zshrc, once per machine
+kanbai hosted login --url https://kanbai.example.com --token-env KANBAI_TOKEN
+kanbai hosted connect --url https://kanbai.example.com --token-env KANBAI_TOKEN --create
+```
+
+`--token-env NAME` saves the reference `${NAME}` instead of the token, in `config.toml` and in
+`~/.kanbai/credentials.toml`, and reads the variable each time a command talks to the server. So
+one `export` serves every project on the machine, nothing secret is written to disk (the
+`config.toml` can be committed) and rotating the token means changing the variable. `--token`
+takes the token itself and saves it as is; it also lands in your shell history, so prefer
+`--token-env`. Revoke a token from the same page in the hub.
+
+Either way `kanbai hosted login` renews the token for every project on that server; if a command
+fails with a 401 (token expired, revoked or mistyped), create a new one and run it again.
 
 ## How it stays in step
 

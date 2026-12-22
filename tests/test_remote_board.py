@@ -55,6 +55,10 @@ class _FakeServer:
         self.ignores_card_ids = False
         # Emulates an older kanbai_server without `PATCH /boards/{id}` (board settings).
         self.supports_settings = True
+        # Bearer tokens seen on every request except the login; when `valid_tokens` is set,
+        # any other bearer is answered with a 401 (a revoked or mistyped access token).
+        self.seen_tokens: list[str] = []
+        self.valid_tokens: set[str] | None = None
 
     def _card_dict(self, board_id: str, **overrides: object) -> dict[str, object]:
         base: dict[str, object] = {
@@ -86,6 +90,10 @@ class _FakeServer:
 
         if path == "/auth/login":
             return self._login(body)
+        bearer = request.headers.get("authorization", "").removeprefix("Bearer ")
+        self.seen_tokens.append(bearer)
+        if self.valid_tokens is not None and bearer not in self.valid_tokens:
+            return httpx.Response(401, json={"detail": "Invalid token."})
         if path == "/boards":
             return self._create_board(body) if method == "POST" else self._list_boards()
 

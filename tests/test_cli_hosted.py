@@ -1270,3 +1270,222 @@ def test_pull_settings_preview_lists_the_hosted_values(
 
     assert "update settings:" in declined.output and "'Home'" in declined.output
     assert 'category = "Home"' not in (local_project / ".kanbai" / "config.toml").read_text()
+
+
+# --------------------------------------------------------------------------- access tokens
+
+PAT = "kbp_example-personal-access-token"
+
+
+def _config_text(project: Path) -> str:
+    return (project / ".kanbai" / "config.toml").read_text()
+
+
+def _credentials_text() -> str:
+    path = credentials.credentials_path()
+    return path.read_text() if path.exists() else ""
+
+
+def test_login_with_a_token_saves_it_globally_after_checking_it(
+    local_project: Path, fake_server: _FakeServer
+) -> None:
+    _connect()
+    fake_server.valid_tokens = {ADMIN_TOKEN, PAT}
+
+    result = runner.invoke(app, ["hosted", "login", "--token", PAT])
+
+    assert result.exit_code == 0, result.output
+    assert credentials.load_token(URL) == PAT
+    remote = load_remote_config(local_project / ".kanbai")
+    assert remote is not None
+    assert remote.token == PAT
+    assert fake_server.seen_tokens[-1] == PAT
+
+
+def test_login_with_a_rejected_token_saves_nothing(
+    local_project: Path, fake_server: _FakeServer
+) -> None:
+    _connect()
+    fake_server.valid_tokens = {ADMIN_TOKEN}
+    config_before = _config_text(local_project)
+    credentials_before = _credentials_text()
+
+    result = runner.invoke(app, ["hosted", "login", "--token", PAT])
+
+    assert result.exit_code == 1
+    assert "Invalid token" in result.output
+    assert "/account/tokens" in result.output
+    assert _config_text(local_project) == config_before
+    assert _credentials_text() == credentials_before
+
+
+def test_login_with_token_env_saves_the_reference_and_never_the_secret(
+    local_project: Path, fake_server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _connect()
+    fake_server.valid_tokens = {ADMIN_TOKEN, PAT}
+    monkeypatch.setenv("KANBAI_TOKEN", PAT)
+
+    result = runner.invoke(app, ["hosted", "login", "--token-env", "KANBAI_TOKEN"])
+
+    assert result.exit_code == 0, result.output
+    assert "KANBAI_TOKEN" in result.output
+    assert credentials.load_token(URL) == "${KANBAI_TOKEN}"
+    assert 'token = "${KANBAI_TOKEN}"' in _config_text(local_project)
+    assert PAT not in _config_text(local_project)
+    assert PAT not in _credentials_text()
+
+
+def test_a_referenced_token_is_read_from_the_environment_on_every_command(
+    local_project: Path, fake_server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _connect()
+    monkeypatch.setenv("KANBAI_TOKEN", PAT)
+    runner.invoke(app, ["hosted", "login", "--token-env", "KANBAI_TOKEN"])
+    fake_server.valid_tokens = {PAT, "kbp_rotated"}
+
+    first = runner.invoke(app, ["hosted", "diff"])
+    monkeypatch.setenv("KANBAI_TOKEN", "kbp_rotated")
+    second = runner.invoke(app, ["hosted", "diff"])
+
+    assert first.exit_code == 0, first.output
+    assert second.exit_code == 0, second.output
+    assert fake_server.seen_tokens[-1] == "kbp_rotated"
+    assert PAT in fake_server.seen_tokens
+    assert "kbp_rotated" not in _config_text(local_project) + _credentials_text()
+
+
+def test_login_with_token_env_fails_when_the_variable_is_unset(
+    local_project: Path, fake_server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _connect()
+    monkeypatch.delenv("KANBAI_TOKEN", raising=False)
+    config_before = _config_text(local_project)
+
+    result = runner.invoke(app, ["hosted", "login", "--token-env", "KANBAI_TOKEN"])
+
+    assert result.exit_code == 1
+    assert "KANBAI_TOKEN" in result.output
+    assert "not set" in result.output
+    assert _config_text(local_project) == config_before
+    assert credentials.load_token(URL) is None
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--token", PAT, "--token-env", "KANBAI_TOKEN"],
+        ["--token", PAT, "--email", ADMIN_EMAIL],
+        ["--token-env", "KANBAI_TOKEN", "--password", ADMIN_PASSWORD],
+        [],
+    ],
+)
+def test_login_rejects_ambiguous_or_missing_credentials(
+    local_project: Path,
+    fake_server: _FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+) -> None:
+    _connect()
+    monkeypatch.setenv("KANBAI_TOKEN", PAT)
+    config_before = _config_text(local_project)
+
+    result = runner.invoke(app, ["hosted", "login", *args])
+
+    assert result.exit_code == 1
+    assert "--token" in result.output
+    assert _config_text(local_project) == config_before
+
+
+def test_login_with_an_invalid_variable_name_is_rejected(
+    local_project: Path, fake_server: _FakeServer
+) -> None:
+    _connect()
+
+    result = runner.invoke(app, ["hosted", "login", "--token-env", "MY-TOKEN"])
+
+    assert result.exit_code == 1
+    assert "not a valid environment variable name" in result.output
+
+
+def test_connect_with_token_env_writes_only_the_reference(
+    local_project: Path, fake_server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KANBAI_TOKEN", PAT)
+    fake_server.valid_tokens = {PAT}
+
+    result = runner.invoke(
+        app,
+        ["hosted", "connect", "--url", URL, "--token-env", "KANBAI_TOKEN", "--create"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert 'token = "${KANBAI_TOKEN}"' in _config_text(local_project)
+    assert PAT not in _config_text(local_project)
+    assert set(fake_server.seen_tokens) == {PAT}
+    runner.invoke(app, ["hosted", "disable"])
+    assert 'token = "${KANBAI_TOKEN}"' in _config_text(local_project)
+    assert PAT not in _config_text(local_project)
+
+
+def test_connect_with_a_pasted_token_connects_without_a_password(
+    local_project: Path, fake_server: _FakeServer
+) -> None:
+    fake_server.valid_tokens = {PAT}
+
+    result = runner.invoke(
+        app,
+        ["hosted", "connect", "--url", URL, "--token", PAT, "--board", BOARD_ID],
+    )
+
+    assert result.exit_code == 0, result.output
+    remote = load_remote_config(local_project / ".kanbai")
+    assert remote is not None
+    assert (remote.token, remote.board_id) == (PAT, BOARD_ID)
+
+
+def test_connect_with_a_rejected_token_connects_nothing(
+    local_project: Path, fake_server: _FakeServer
+) -> None:
+    fake_server.valid_tokens = {ADMIN_TOKEN}
+    before = _config_text(local_project)
+
+    result = runner.invoke(
+        app,
+        ["hosted", "connect", "--url", URL, "--token", PAT, "--board", BOARD_ID],
+    )
+
+    assert result.exit_code == 1
+    assert "Invalid token" in result.output
+    assert _config_text(local_project) == before
+
+
+def test_clone_with_token_env_writes_only_the_reference(
+    empty_dir: Path, fake_server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KANBAI_TOKEN", PAT)
+    fake_server.valid_tokens = {PAT}
+
+    result = runner.invoke(
+        app,
+        ["hosted", "clone", "--url", URL, "--token-env", "KANBAI_TOKEN", "--board", BOARD_ID],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert 'token = "${KANBAI_TOKEN}"' in _config_text(empty_dir)
+    assert PAT not in _config_text(empty_dir)
+
+
+def test_an_unset_referenced_variable_keeps_local_work_and_flags_the_board_out_of_sync(
+    local_project: Path, fake_server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _connect()
+    monkeypatch.setenv("KANBAI_TOKEN", PAT)
+    runner.invoke(app, ["hosted", "login", "--token-env", "KANBAI_TOKEN"])
+    monkeypatch.delenv("KANBAI_TOKEN")
+
+    result = runner.invoke(app, ["add", "Offline card"])
+
+    assert result.exit_code == 0, result.output
+    assert "KANBAI_TOKEN" in result.output
+    assert "out of sync" in result.output

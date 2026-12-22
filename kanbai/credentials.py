@@ -2,13 +2,16 @@
 
 One access token per hosted server URL, shared by every project connected to that server, so
 renewing it once (`kanbai hosted login`) fixes them all instead of editing each project's
-``config.toml``. The base directory can be overridden with ``$KANBAI_HOME`` like the registry.
+``config.toml``. A token may be stored as a ``${NAME}`` reference to an environment variable
+(see :func:`resolve`) instead of the secret itself. The base directory can be overridden with
+``$KANBAI_HOME`` like the registry.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -19,6 +22,41 @@ if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover - exercised only on Python 3.10
     import tomli as tomllib  # ty: ignore[unresolved-import]
+
+
+_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def env_reference(name: str) -> str:
+    """The stored form of a token read from the environment: ``${NAME}``.
+
+    Raises :class:`KanbaiError` when ``name`` is not a valid variable name.
+    """
+    if _NAME.fullmatch(name) is None:
+        raise KanbaiError(f"'{name}' is not a valid environment variable name.")
+    return "${" + name + "}"
+
+
+def resolve(value: str, url: str) -> str:
+    """The secret behind a stored token: ``value``, or the variable it refers to.
+
+    A stored token is either the secret itself or, as a whole, ``${NAME}``, meaning "read it
+    from the environment variable ``NAME``", which keeps the secret off disk and lets one
+    ``export`` serve every project. Raises :class:`KanbaiError` when that variable is unset
+    or empty.
+    """
+    match = _REFERENCE.fullmatch(value.strip())
+    if match is None:
+        return value
+    name = match.group(1)
+    secret = os.environ.get(name, "").strip()
+    if not secret:
+        raise KanbaiError(
+            f"The hosted token for {url} is set to ${{{name}}}, but the environment variable "
+            f"{name} is not set. Export it (export {name}=kbp_...) and try again."
+        )
+    return secret
 
 
 def credentials_path() -> Path:

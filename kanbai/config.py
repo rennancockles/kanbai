@@ -34,6 +34,15 @@ class RemoteConfig:
     board_id: str
     enabled: bool = True
 
+    @property
+    def secret(self) -> str:
+        """The bearer token to send: ``token``, or the environment variable it refers to.
+
+        ``token`` is kept as stored (the secret itself or a ``${NAME}`` reference) so that
+        saving the connection never writes a resolved secret to disk.
+        """
+        return credentials.resolve(self.token, self.url)
+
 
 def load_remote_config(kanbai_dir: Path) -> RemoteConfig | None:
     """Read the ``[server]`` section of ``config.toml``, if present and complete.
@@ -42,8 +51,10 @@ def load_remote_config(kanbai_dir: Path) -> RemoteConfig | None:
     section is missing any of ``url``/``token``/``board_id`` — in every one of those cases
     the CLI falls back to local/self-hosted mode, unchanged. A token saved globally for the
     section's ``url`` (``kanbai hosted login``) takes precedence over the ``token`` in the
-    file, which is then only a fallback. An optional ``enabled = false``
-    keeps the connection saved but switches hosted mode off (see ``RemoteConfig.enabled``).
+    file, which is then only a fallback. The returned ``token`` is as stored, possibly a
+    ``${NAME}`` environment reference; use :attr:`RemoteConfig.secret` for the bearer value.
+    An optional ``enabled = false`` keeps the connection saved but switches hosted mode off
+    (see ``RemoteConfig.enabled``).
     """
     config_path = kanbai_dir / CONFIG_FILENAME
     if not config_path.exists():
